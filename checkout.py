@@ -44,7 +44,8 @@ def parse_time(msg, now):
         return "earliest"
     match = re.fullmatch(r"(?:(сегодня|завтра|бүгін|ертең)\s*)?(?:к\s*|в\s*)?(\d{1,2}):(\d{2})", msg)
     if not match:
-        return None
+        relative=re.fullmatch(r"(?:привезите\s+)?через\s+(\d{1,3})\s*мин(?:ут[уы]?)?",msg)
+        return now+timedelta(minutes=int(relative[1])) if relative else None
     day, h, m = match.groups()
     if int(h) > 23 or int(m) > 59:
         return None
@@ -55,7 +56,11 @@ def total(cart):
 
 def delivery_quote(cart, data, zone):
     threshold = data["free_from_city_kzt"] if zone == "city" else data["free_from_suburb_kzt"]
-    return "бесплатно" if total(cart) >= threshold else f'от {data["courier_from_kzt"]} ₸ (точную стоимость уточнит оператор)'
+    names = {i.get("restaurant","") for i in cart}
+    def quote(items):
+        return "бесплатно" if total(items) >= threshold else f'от {data["courier_from_kzt"]} ₸ (точную стоимость уточнит оператор)'
+    if len(names)<=1: return quote(cart)
+    return "; ".join(f"{name}: {quote([i for i in cart if i.get('restaurant','')==name])}" for name in sorted(names))
 
 def summary(state, delivery):
     c = state["checkout"]
