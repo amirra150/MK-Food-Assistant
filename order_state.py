@@ -94,6 +94,7 @@ def suggest_extras(state, menu):
             if i["restaurant"] == restaurant
             and i["name"] not in existing
             and 0 < i["price_kzt"]
+            and (state.get("spicy_constraint") != "mild" or (i.get("spiciness")=="неострое" and not i.get("spiciness_note")))
             and any(w in i["name"].lower() for w in group)
         ]
 
@@ -105,6 +106,11 @@ def suggest_extras(state, menu):
                 "price_kzt": item["price_kzt"]
             })
 
+    limit = state.get("budget_limit")
+    subtotal = sum(i["price_kzt"] * i["qty"] for i in state["cart"])
+    if limit is not None:
+        selected = [i for i in selected if subtotal + i["price_kzt"] <= limit]
+    selected = selected[:1]
     state["extras"] = selected
 
     if not selected:
@@ -129,6 +135,9 @@ def cart_reply(state, text, menu, restaurants=None, delivery=None, now=None):
         if answer is not None:
             return answer
 
+    if msg in ("нет", "не надо", "без дополнений", "жоқ", "жок"):
+        state["extras"]=[]
+        return "Хорошо, без дополнений. Для продолжения напишите «Оформить заказ»." if state["cart"] else None
     if msg in ["дополнения", "что добавить", "что посоветуешь"]:
         return suggest_extras(state, menu) or "Подходящих дополнений пока нет."
 
@@ -142,6 +151,10 @@ def cart_reply(state, text, menu, restaurants=None, delivery=None, now=None):
             return "Сначала запросите дополнения."
 
         item = extras[n - 1]
+        limit = state.get("budget_limit")
+        if limit is not None and sum(i["price_kzt"] * i["qty"] for i in state["cart"]) + item["price_kzt"] > limit:
+            return "Это превышает ваш бюджет. Укажите новый бюджет, если хотите добавить блюдо."
+        state["extras"] = []
 
         if not any(i["restaurant"] == item["restaurant"] for i in state["cart"]):
             return "Сначала выберите основное блюдо."
