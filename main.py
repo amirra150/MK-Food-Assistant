@@ -62,7 +62,7 @@ def process_message(state, message, db=None):
     preferred = language(state,message)
     if preferred: return preferred
     message = normalize_command(message) if not state.get("checkout",{}).get("stage") == "address" else message
-    if any(w in message.lower() for w in ("аллерг", "аллерген")):
+    if any(w in message.lower() for w in ("аллерг", "аллерген", "жержаңғақ", "жержаңгак")):
         identifier=enqueue("allergy",{"reason":"allergen_question","demo_only":True},db=db)
         return localize(state,"Информацию об аллергенах необходимо уточнить у оператора. Без подтверждения кухни безопасность блюда не гарантируется.") + f" DEMO: {identifier}."
     if message.lower().strip(" !?.") in ("оператор", "позовите оператора", "человек", "связаться с оператором", "оператормен сөйлесу"):
@@ -74,12 +74,24 @@ def process_message(state, message, db=None):
         from restaurant_hours import open_names
         available=open_names(restaurants)
         return "\n".join(f'{r["name"]} — '+("открыт" if r["name"].lower() in available else "закрыт") for r in restaurants)
+    from recommendations import handle
+    if state.get("recommend_pending") and not state.get("checkout"):
+        if message in ("отмена","корзина","очисти корзину","оформить заказ"):
+            state.pop("recommend_pending",None)
+        else:
+            special = handle(state,message,menu,restaurants)
+            if special is not None:
+                return localize(state,special)
     previous=state.get("last_demo_order",{}).get("id")
     answer = cart_reply(state, message, menu, restaurants, database["delivery"])
     if answer is not None:
         if state.get("last_demo_order",{}).get("id") != previous:
             capture_order(state,db=db)
         return localize(state,answer)
+    from recommendations import handle
+    special = handle(state, message, menu, restaurants)
+    if special is not None:
+        return localize(state, special)
     state["selected"] = None
     state["results"] = []
     return localize(state,search_chat(Message(message=message), state)["reply"])
@@ -144,7 +156,11 @@ def search_chat(data: Message, state):
 
     if chosen_restaurant:
         results = [i for i in results if i["restaurant"] == chosen_restaurant]
+    for ingredient in ("ананас", "гриб", "лосос", "кревет", "бекон"):
+        if ingredient in message:
+            results = [i for i in results if ingredient in (i["name"]+" "+(i.get("description") or "")+" "+(i.get("composition") or "")).lower()]
     if budget is not None:
+        state["budget_limit"] = budget
         results = [i for i in results if i["price_kzt"] <= budget]
 
     if not keywords and (budget is not None or cheap):
@@ -172,7 +188,16 @@ def search_chat(data: Message, state):
                  reverse=budget is not None and not cheap)
 
     if not results:
-        return {"reply": "Не нашла подходящих блюд. Уточните название или бюджет."}
+        # Give honest alternatives from the source; never claim an unavailable combination exists.
+        if chosen_restaurant or keywords:
+            alternatives = [i for i in menu if i["price_kzt"] > 0 and i["restaurant"].lower() in available
+                            and (budget is None or i["price_kzt"] <= budget)
+                            and keywords and all(w in i["name"].lower().replace("ё","е") for w in keywords)]
+            if alternatives:
+                item = min(alternatives, key=lambda i:i["price_kzt"])
+                remember(state,[item])
+                return {"reply": f"В меню не нашла запрошенное сочетание. Реальная альтернатива: {item['name']} — {item['price_kzt']} ₸, ресторан {item['restaurant']}. Если подходит, напишите «Выбираю 1»."}
+        return {"reply": "Не нашла подходящих блюд в базе. Уточните название или бюджет."}
 
     reply = "Рекомендую следующие варианты:\n\n"
 
