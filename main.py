@@ -1,0 +1,285 @@
+import json
+from pathlib import Path
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+app = FastAPI(title="MK Food Assistant")
+
+DB_PATH = Path(__file__).parent / "MK_Family_menu_database.json"
+
+with open(DB_PATH, encoding="utf-8") as file:
+    database = json.load(file)
+
+menu = database["menu"]
+restaurants = database["restaurants"]
+
+class Message(BaseModel):
+    message: str
+
+@app.get("/")
+def home():
+    return {
+        "status": "online",
+        "bot": "MK Food Assistant",
+        "restaurants": len(restaurants),
+        "menu_items": len(menu)
+    }
+
+@app.get("/restaurants")
+def get_restaurants():
+    return restaurants
+
+@app.get("/menu")
+def search_menu(query: str = "", max_price: int = 100000):
+    results = [
+        item for item in menu
+        if query.lower() in item["name"].lower()
+        and item["price_kzt"] <= max_price
+    ]
+    return results[:20]
+
+import re
+
+from fastapi import Request, Response
+from order_state import get_session, save_session, cart_reply, remember
+
+@app.post("/chat")
+def chat(data: Message, request: Request, response: Response):
+    sid, state = get_session(request, response)
+    try:
+        answer = cart_reply(state, data.message, menu)
+        if answer is not None:
+            return {"reply": answer}
+
+        state["selected"] = None
+        state["results"] = []
+        return search_chat(data, state)
+    finally:
+        save_session(sid, state)
+
+def search_chat(data: Message, state):
+
+    message = data.message.lower().strip().replace("ё", "е")
+
+    if message.strip(" !?.") in ["сәлем", "салем", "сәлеметсіз бе"]:
+        return {"reply": "Сәлеметсіз бе! Қандай тағам іздейсіз?"}
+
+    if message.strip(" !?.") in ["привет", "здравствуйте"]:
+        return {"reply": "Здравствуйте! Какое блюдо хотите? Могу подобрать варианты по бюджету."}
+
+    if "аллерг" in message:
+        return {"reply": "Информацию об аллергенах необходимо уточнить у оператора."}
+
+    from assistant_nlp import normalize_request
+    message = normalize_request(message, menu)
+
+    budget = None
+    match = re.search(r"(\d[\d ]*)\s*(тенге|теңге|тг|₸)", message)
+
+    if not match:
+        match = re.search(r"до\s+(\d[\d ]*)", message)
+
+    if match:
+        budget = int(match.group(1).replace(" ", ""))
+
+    words = [
+        "донер", "бургер", "пицц", "суши", "ролл",
+        "салат", "суп", "паст", "стейк", "куриц",
+        "говядин", "плов", "шашлык", "десерт", "кофе"
+    ]
+
+    keywords = [w for w in words if w in message]
+
+    cheap = any(w in message for w in ["недорог", "дешев", "бюджетн"])
+
+    results = [i for i in menu if i["price_kzt"] > 0]
+
+    if keywords:
+        results = [
+            i for i in results
+            if all(w in i["name"].lower().replace("ё", "е")
+                   for w in keywords)
+        ]
+    elif budget is None and not cheap:
+        results = [
+            i for i in results
+            if message in i["name"].lower()
+        ]
+
+    if budget is not None:
+        results = [i for i in results if i["price_kzt"] <= budget]
+
+    if not keywords and (budget is not None or cheap):
+        meals = [
+            i for i in results
+            if any(w in i["name"].lower() for w in
+                   ["донер", "бургер", "пицц", "плов",
+                    "шашлык", "паст", "суп", "ролл"])
+        ]
+        if meals:
+            results = meals
+
+    from restaurant_hours import open_names
+    available = open_names(restaurants)
+    if results:
+        results = [i for i in results if i["restaurant"].lower().strip() in available]
+        if not results:
+            return {"reply": "Подходящие рестораны сейчас закрыты. Попробуйте в часы их работы."}
+
+    results.sort(key=lambda i: i["price_kzt"],
+                 reverse=budget is not None and not cheap)
+
+    if not results:
+        return {"reply": "Не нашла подходящих блюд. Уточните название или бюджет."}
+
+    reply = "Рекомендую следующие варианты:\n\n"
+
+    remember(state, results[:5])
+    for number, i in enumerate(results[:5], 1):
+        reply += f'{number}. {i["name"]} — {i["price_kzt"]} ₸\nРесторан: {i["restaurant"]}\n\n'
+
+    reply += "Выберите блюдо: например, «Выбираю 1»."
+    return {"reply": reply}
+
+
+from fastapi.responses import HTMLResponse
+
+@app.get("/web", response_class=HTMLResponse)
+def web_chat():
+    return """
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MK Food Assistant</title>
+<style>
+* { box-sizing: border-box; }
+body {
+    margin: 0;
+    font-family: Arial, sans-serif;
+    background: #f5f3ee;
+    color: #26372e;
+}
+.chat {
+    max-width: 800px;
+    height: 100dvh;
+    margin: auto;
+    display: flex;
+    flex-direction: column;
+    background: white;
+}
+header {
+    background: #174c37;
+    color: white;
+    padding: 22px;
+}
+h2 { margin: 0 0 6px; }
+#messages {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px;
+}
+.message {
+    padding: 14px;
+    margin-bottom: 12px;
+    border-radius: 14px;
+    background: #edf0e9;
+    max-width: 85%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.user {
+    background: #174c37;
+    color: white;
+    margin-left: auto;
+}
+form {
+    display: flex;
+    gap: 10px;
+    padding: 16px;
+    border-top: 1px solid #eee;
+}
+input {
+    flex: 1;
+    min-width: 0;
+    padding: 14px;
+    font-size: 16px;
+    border: 1px solid #ccc;
+    border-radius: 12px;
+}
+button {
+    background: #174c37;
+    color: white;
+    border: none;
+    border-radius: 12px;
+    padding: 14px;
+    cursor: pointer;
+}
+button:disabled { opacity: 0.5; }
+</style>
+</head>
+<body>
+<div class="chat">
+<header>
+<h2>MK Food Assistant</h2>
+Ваш персональный помощник MK Family
+</header>
+
+<div id="messages" aria-live="polite">
+<div class="message">
+Здравствуйте! Сәлеметсіз бе! 👋
+Какое блюдо вы ищете?
+</div>
+</div>
+
+<form id="chatForm">
+<input id="message" placeholder="Напишите сообщение..."
+aria-label="Сообщение" autocomplete="off" required>
+<button id="send">Отправить</button>
+</form>
+</div>
+
+<script>
+const messages = document.getElementById("messages");
+const input = document.getElementById("message");
+const send = document.getElementById("send");
+
+function addMessage(text, type = "") {
+    const div = document.createElement("div");
+    div.className = "message " + type;
+    div.textContent = text;
+    messages.appendChild(div);
+    messages.scrollTop = messages.scrollHeight;
+}
+
+document.getElementById("chatForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const message = input.value.trim();
+    if (!message || send.disabled) return;
+
+    addMessage(message, "user");
+    input.value = "";
+    send.disabled = true;
+
+    try {
+        const response = await fetch("/chat", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({message: message})
+        });
+
+        if (!response.ok) throw new Error("Request failed");
+        const data = await response.json();
+        addMessage(data.reply);
+    } catch (error) {
+        addMessage("Не удалось получить ответ. Попробуйте ещё раз.");
+    } finally {
+        send.disabled = false;
+        input.focus();
+    }
+};
+</script>
+</body>
+</html>
+"""

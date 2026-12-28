@@ -1,0 +1,229 @@
+
+import json
+import re
+import secrets
+import sqlite3
+from pathlib import Path
+
+DB = Path.home() / ".mk_food_sessions.sqlite3"
+
+def connection():
+    db = sqlite3.connect(DB)
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS sessions "
+        "(id TEXT PRIMARY KEY, data TEXT NOT NULL)"
+    )
+    return db
+
+def get_session(request, response):
+    sid = request.cookies.get("mk_session", "")
+    with connection() as db:
+        row = db.execute(
+            "SELECT data FROM sessions WHERE id=?",
+            (sid,)
+        ).fetchone()
+
+    if row:
+        return sid, json.loads(row[0])
+
+    sid = secrets.token_urlsafe(24)
+    response.set_cookie(
+        "mk_session", sid,
+        httponly=True, samesite="lax"
+    )
+    return sid, {
+        "results": [], "selected": None, "cart": []
+    }
+
+def save_session(sid, state):
+    with connection() as db:
+        db.execute(
+            "INSERT OR REPLACE INTO sessions VALUES (?, ?)",
+            (sid, json.dumps(state, ensure_ascii=False))
+        )
+
+def remember(state, results):
+    state["results"] = [
+        {
+            "name": i["name"],
+            "restaurant": i["restaurant"],
+            "price_kzt": i["price_kzt"]
+        }
+        for i in results
+    ]
+
+def cart_text(state):
+    if not state["cart"]:
+        return "Ваша корзина пока пуста."
+
+    lines = ["Ваша корзина:"]
+    total = 0
+
+    for n, item in enumerate(state["cart"], 1):
+        subtotal = item["price_kzt"] * item["qty"]
+        total += subtotal
+        lines.append(
+            f'{n}. {item["name"]} x {item["qty"]}'
+            f' = {subtotal} ₸ ({item["restaurant"]})'
+        )
+
+    lines.append(f"\nИтого: {total} ₸")
+    return "\n".join(lines)
+
+
+def suggest_extras(state, menu):
+    if not state["cart"]:
+        return ""
+
+    restaurant = state["cart"][-1]["restaurant"]
+
+    groups = [
+        ["лимонад", "кола", "cola", "pepsi", "пепси",
+         "айран", "чай", "сок", "вода", "фанта", "напиток"],
+        ["соус", "кетчуп", "майонез"],
+        ["фри", "наггетс", "картофель"]
+    ]
+
+    selected = []
+    existing = {i["name"] for i in state["cart"]}
+
+    for group in groups:
+        candidates = [
+            i for i in menu
+            if i["restaurant"] == restaurant
+            and i["name"] not in existing
+            and 0 < i["price_kzt"]
+            and any(w in i["name"].lower() for w in group)
+        ]
+
+        if candidates:
+            item = min(candidates, key=lambda i: i["price_kzt"])
+            selected.append({
+                "name": item["name"],
+                "restaurant": item["restaurant"],
+                "price_kzt": item["price_kzt"]
+            })
+
+    state["extras"] = selected
+
+    if not selected:
+        return ""
+
+    result = "\n\nХотите дополнить заказ?\n"
+
+    for n, i in enumerate(selected, 1):
+        result += f'{n}. {i["name"]} — {i["price_kzt"]} ₸\n'
+
+    result += 'Напишите «Добавь дополнение 1», если хотите его заказать.'
+    return result
+
+
+def cart_reply(state, text, menu):
+    msg = text.lower().strip().strip("!.?").replace("ё", "е")
+
+
+    if msg in ["дополнения", "что добавить", "что посоветуешь"]:
+        return suggest_extras(state, menu) or "Подходящих дополнений пока нет."
+
+    extra = re.fullmatch(r"добав(?:ь|ить)\s+дополнение\s+(\d+)", msg)
+
+    if extra:
+        n = int(extra.group(1))
+        extras = state.get("extras", [])
+
+        if not 1 <= n <= len(extras):
+            return "Сначала запросите дополнения."
+
+        item = extras[n - 1]
+
+        if not any(i["restaurant"] == item["restaurant"] for i in state["cart"]):
+            return "Сначала выберите основное блюдо."
+
+        for existing in state["cart"]:
+            if all(existing[k] == item[k] for k in item):
+                existing["qty"] += 1
+                break
+        else:
+            state["cart"].append(dict(item, qty=1))
+
+        return "Дополнение добавлено!\n\n" + cart_text(state)
+
+    if msg in ["корзина", "покажи корзину", "моя корзина"]:
+        return cart_text(state)
+
+    if msg in ["очисти корзину", "очистить корзину"]:
+        state["cart"] = []
+        state["selected"] = None
+        return "Корзина очищена."
+
+    if msg in ["оформить заказ", "оформи заказ"]:
+        return cart_text(state) + (
+            "\n\nЭто тестовый заказ. "
+            "В ресторан он не отправлен."
+        )
+
+    remove = re.fullmatch(r"(?:удали|убери)\s+(\d+)", msg)
+    if remove:
+        n = int(remove.group(1))
+        if 1 <= n <= len(state["cart"]):
+            state["cart"].pop(n - 1)
+            return cart_text(state)
+        return "Такого номера в корзине нет."
+
+    numbers = {
+        "один": 1, "одну": 1, "первый": 1,
+        "два": 2, "две": 2, "второй": 2,
+        "три": 3, "третий": 3,
+        "четыре": 4, "четвертый": 4,
+        "пять": 5, "пятый": 5
+    }
+
+    choice = re.fullmatch(
+        r"(?:выбираю|выбрать|вариант|номер)\s+(\w+)", msg
+    )
+
+    if choice:
+        value = choice.group(1)
+        n = int(value) if value.isdigit() else numbers.get(value, 0)
+
+        if 1 <= n <= len(state["results"]):
+            state["selected"] = state["results"][n - 1]
+            return (
+                f'Вы выбрали {state["selected"]["name"]}. '
+                "Сколько порций?"
+            )
+
+        return "Выберите номер блюда из последнего списка."
+
+    qty = re.fullmatch(
+        r"(?:(?:возьму|добавь|беру)\s+)?(\w+)"
+        r"(?:\s+(?:порций|порции|порцию|штуки|штук|шт))?",
+        msg
+    )
+
+    if qty:
+        value = qty.group(1)
+        n = int(value) if value.isdigit() else numbers.get(value, 0)
+
+        if n:
+            if not state["selected"]:
+                if len(state["results"]) == 1:
+                    state["selected"] = state["results"][0]
+                else:
+                    return "Сначала выберите блюдо: например, «Выбираю 1»."
+
+            if not 1 <= n <= 99:
+                return "Укажите количество от 1 до 99."
+
+            item = state["selected"]
+
+            for existing in state["cart"]:
+                if all(existing[k] == item[k] for k in item):
+                    existing["qty"] += n
+                    break
+            else:
+                state["cart"].append(dict(item, qty=n))
+
+            return "Добавлено в корзину!\n\n" + cart_text(state) + suggest_extras(state, menu)
+
+    return None
