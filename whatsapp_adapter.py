@@ -6,7 +6,7 @@ import os
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 from order_state import connection
-from whatsapp_outbox import stage
+from whatsapp_outbox import stage, target_matches
 
 router = APIRouter()
 def signature_ok(body, supplied, secret):
@@ -21,19 +21,33 @@ def verify(request: Request):
         raise HTTPException(403)
     return PlainTextResponse(query.get("hub.challenge",""))
 
+def dicts(value):
+    return (v for v in value if isinstance(v, dict)) if isinstance(value, list) else ()
+
 def inbound(payload):
-    for entry in payload.get("entry", []):
-        for change in entry.get("changes", []):
-            for msg in change.get("value", {}).get("messages", []):
-                if msg.get("id") and msg.get("from"):
-                    yield msg, change.get("value", {}).get("metadata", {}).get("phone_number_id", "")
+    for entry in dicts(payload.get("entry")):
+        for change in dicts(entry.get("changes")):
+            value = change.get("value")
+            if not isinstance(value, dict):
+                continue
+            metadata = value.get("metadata")
+            phone_id = metadata.get("phone_number_id", "") if isinstance(metadata, dict) else ""
+            if not isinstance(phone_id, str):
+                continue
+            for msg in dicts(value.get("messages")):
+                if (isinstance(msg.get("id"), str) and 0 < len(msg["id"]) <= 512
+                    and isinstance(msg.get("from"), str) and 0 < len(msg["from"]) <= 32):
+                    yield msg, phone_id
 
 @router.post("/whatsapp/webhook")
 async def receive(request: Request):
     secret = os.environ.get("MK_WHATSAPP_APP_SECRET", "")
-    body = await request.body()
-    if len(body) > 1_000_000:
-        raise HTTPException(413)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 1_000_000:
+            raise HTTPException(413)
+        body.extend(chunk)
+    body = bytes(body)
     if not signature_ok(body, request.headers.get("X-Hub-Signature-256"), secret):
         raise HTTPException(403)
     try:
@@ -47,18 +61,24 @@ async def receive(request: Request):
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS whatsapp_demo (id TEXT PRIMARY KEY, reply TEXT NOT NULL)")
         for msg, phone_id in inbound(payload):
+            if getattr(request.app.state, "public_webhook", False) and not target_matches(msg["from"], phone_id):
+                continue
             sid = "wa_" + hmac.new(secret.encode(), msg["from"].encode(), hashlib.sha256).hexdigest()
             if db.execute("SELECT 1 FROM whatsapp_demo WHERE id=?", (msg["id"],)).fetchone():
                 continue
             row = db.execute("SELECT data FROM sessions WHERE id=?", (sid,)).fetchone()
             state = json.loads(row[0]) if row else {"results":[], "cart":[], "selected":None}
             if msg.get("type") == "text":
-                answer = process_message(state, msg.get("text",{}).get("body","")[:4000], db=db)
+                text_data = msg.get("text")
+                raw = text_data.get("body", "") if isinstance(text_data, dict) else ""
+                answer = process_message(state, raw[:4000] if isinstance(raw, str) else "", db=db)
             elif msg.get("type") == "audio":
                 from whatsapp_media import recognize
                 from voice_transcription import VoiceUnavailable
                 try:
-                    transcript = recognize(msg.get("audio",{}).get("id",""),msg["from"],phone_id)
+                    audio = msg.get("audio")
+                    media_id = audio.get("id", "") if isinstance(audio, dict) else ""
+                    transcript = recognize(media_id if isinstance(media_id, str) else "",msg["from"],phone_id)
                     # Voice cannot confirm an order; review and explicitly confirm in text.
                     from dialogue import normalize_command
                     if state.get("checkout",{}).get("stage") == "confirm" or normalize_command(transcript) in ("подтвердить","да","подтверждаю","подтвердить заказ"):
