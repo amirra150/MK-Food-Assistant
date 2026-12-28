@@ -1,26 +1,41 @@
-# MK Food Assistant
+# MK Food Assistant — QUATATHON 2027
+Прототип помощника ресторанов MK Family: 8 ресторанов, 763 позиции меню.
 
-AI-powered WhatsApp restaurant assistant for MK Family.
+## Запуск в GitHub Codespaces
+```bash
+python3 -m pip install -r requirements.txt
+python3 -m uvicorn main:app --host 0.0.0.0 --port 8000
+```
+Откройте приватный проброшенный порт 8000, затем /web (чат) или /docs (API).
+Тесты: `python3 -m unittest -v`.
 
-## About the project
+## Демонстрация
+В часы работы ресторанов: «Хочу пиццу» → «Выбираю 1» → «2» →
+«Хочу оформить заказ» → «Доставка» → «Город» → «Тестовая 10» →
+«Как можно скорее» → «Kaspi» → «Подтвердить».
+Используйте вымышленный адрес. Самовывоз предлагает выбрать конкретный филиал.
+Бесплатная доставка: город от 7000 ₸, пригород от 15000 ₸.
+Ниже порога — от 600 ₸; точная цена оператора неизвестна.
+Время заказа проверяется по графику кухни/доставки, минимум 60 минут.
+Ближайшее время предлагает небольшой запас (5 минут) для подтверждения.
+В прототипе заказы подтверждаются только локально, без отправки оператору,
+ресторану или оплаты. Корзину можно сохранить, отменив оформление.
 
-Developed for QUATATHON 2027, the assistant helps customers discover eight restaurants, choose from 763 menu items and place orders.
+## WhatsApp и голос
+Webhook GET/POST /whatsapp/webhook настроен только для сухого прогона:
+проверяет подпись/токен, обрабатывает текст, хранит ответ локально,
+не делает сетевых запросов в Meta. Секреты должны передаваться через
+переменные окружения. Веб-чат имеет опциональную диктовку через браузер
+(доступность зависит от браузера; перед отправкой пользователь видит текст).
+Входящие WhatsApp audio отмечаются как неподдержанные: нужны безопасное
+получение media через Meta, локальный или разрешённый STT и тестовые ключи.
+Реальная интеграция, отправка ответов и очередь оператору пока не подключены.
+Не вводите реальные адреса и телефоны в демонстрационном Codespace.
+Хранилище SQLite находится локально, не предназначено для production.
 
-## Key features
-
-- Russian and Kazakh language support
-- Smart restaurant recommendations
-- Budget-based meal selection
-- Intelligent upselling
-- Delivery cost calculation
-- Shopping cart and order management
-- Customer memory
-- Restaurant analytics dashboard
-
-## Technologies
-
-Python, FastAPI, WhatsApp Cloud API, Ollama, SQLite.
-
-## Project status
-
-Under development.
+## NLP
+Поиск по исходной базе; исправление ряда опечаток, RU/KZ алиасы, бюджет.
+Ответы в основном на русском; полная двуязычная локализация не завершена.
+Ollama — опционально: MK_ENABLE_OLLAMA=1 и локальная модель qwen3:1.7b.
+При отсутствии сервиса поиск работает без модели. Информация об аллергенах
+передаётся на уточнение оператору; состав и цены требуют проверки ресторанами.

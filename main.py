@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 from fastapi import FastAPI
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 app = FastAPI(title="MK Food Assistant")
 
@@ -14,7 +14,7 @@ menu = database["menu"]
 restaurants = database["restaurants"]
 
 class Message(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=4000)
 
 @app.get("/")
 def home():
@@ -47,15 +47,26 @@ from order_state import get_session, save_session, cart_reply, remember
 def chat(data: Message, request: Request, response: Response):
     sid, state = get_session(request, response)
     try:
-        answer = cart_reply(state, data.message, menu)
+        answer = process_message(state, data.message)
         if answer is not None:
             return {"reply": answer}
-
-        state["selected"] = None
-        state["results"] = []
-        return search_chat(data, state)
+        return {"reply": "Уточните запрос."}
     finally:
         save_session(sid, state)
+
+def process_message(state, message):
+    if not message.strip():
+        return "Напишите сообщение."
+    if any(w in message.lower() for w in ("аллерг", "аллергия", "аллерген")):
+        return "Информацию об аллергенах необходимо уточнить у оператора. Без подтверждения кухни безопасность блюда не гарантируется."
+    if message.lower().strip(" !?.") in ("оператор", "позовите оператора", "человек", "оператормен сөйлесу"):
+        return "Для демо: требуется живой оператор. Реальная передача пока не подключена."
+    answer = cart_reply(state, message, menu, restaurants, database["delivery"])
+    if answer is not None:
+        return answer
+    state["selected"] = None
+    state["results"] = []
+    return search_chat(Message(message=message), state)["reply"]
 
 def search_chat(data: Message, state):
 
@@ -67,10 +78,13 @@ def search_chat(data: Message, state):
     if message.strip(" !?.") in ["привет", "здравствуйте"]:
         return {"reply": "Здравствуйте! Какое блюдо хотите? Могу подобрать варианты по бюджету."}
 
-    if "аллерг" in message:
+    if "аллерг" in message or "аллергия" in message or "аллерген" in message:
         return {"reply": "Информацию об аллергенах необходимо уточнить у оператора."}
 
     from assistant_nlp import normalize_request
+    chosen_restaurant = next((r["name"] for r in sorted(restaurants,key=lambda r:len(r["name"]),reverse=True) if r["name"].casefold() in message.casefold()),None)
+    if chosen_restaurant:
+        message = message.replace(chosen_restaurant.lower(), "").strip()
     message = normalize_request(message, menu)
 
     budget = None
@@ -100,12 +114,14 @@ def search_chat(data: Message, state):
             if all(w in i["name"].lower().replace("ё", "е")
                    for w in keywords)
         ]
-    elif budget is None and not cheap:
+    elif budget is None and not cheap and not chosen_restaurant and not any(w in message for w in ("остр", "ащы")):
         results = [
             i for i in results
             if message in i["name"].lower()
         ]
 
+    if chosen_restaurant:
+        results = [i for i in results if i["restaurant"] == chosen_restaurant]
     if budget is not None:
         results = [i for i in results if i["price_kzt"] <= budget]
 
@@ -119,6 +135,10 @@ def search_chat(data: Message, state):
         if meals:
             results = meals
 
+    if any(w in message for w in ["неостр", "не остр", "без остр", "ащы емес"]):
+        results = [i for i in results if i.get("spiciness") == "неострое" and not i.get("spiciness_note")]
+    elif any(w in message for w in ["острое", "острый", "ащы"]):
+        results = [i for i in results if i.get("spiciness") == "острое"]
     from restaurant_hours import open_names
     available = open_names(restaurants)
     if results:
@@ -236,6 +256,7 @@ button:disabled { opacity: 0.5; }
 <form id="chatForm">
 <input id="message" placeholder="Напишите сообщение..."
 aria-label="Сообщение" autocomplete="off" required>
+<button id="voice" type="button" hidden title="Диктовка">🎙</button>
 <button id="send">Отправить</button>
 </form>
 </div>
@@ -244,6 +265,18 @@ aria-label="Сообщение" autocomplete="off" required>
 const messages = document.getElementById("messages");
 const input = document.getElementById("message");
 const send = document.getElementById("send");
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const voice = document.getElementById("voice");
+if (SpeechRecognition) {
+    voice.hidden = false;
+    voice.onclick = () => {
+        const recognition = new SpeechRecognition();
+        recognition.lang = "ru-RU";
+        recognition.onresult = event => { input.value = event.results[0][0].transcript; input.focus(); };
+        recognition.onerror = () => addMessage("Диктовка недоступна. Введите текст вручную.");
+        try { recognition.start(); } catch { addMessage("Не удалось включить микрофон."); }
+    };
+}
 
 function addMessage(text, type = "") {
     const div = document.createElement("div");
@@ -283,3 +316,5 @@ document.getElementById("chatForm").onsubmit = async (e) => {
 </body>
 </html>
 """
+from whatsapp_adapter import router as whatsapp_router
+app.include_router(whatsapp_router)

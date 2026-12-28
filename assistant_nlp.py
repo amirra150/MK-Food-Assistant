@@ -1,12 +1,13 @@
 
 import re
+import os
 import httpx
 from difflib import get_close_matches
 
 FOODS = {
     "донер": ["донер", "данер", "донар", "шаурма", "дөнер"],
     "бургер": ["бургер", "гамбургер", "бургерчик"],
-    "пицц": ["пицца", "пица", "питца"],
+    "пицц": ["пицца", "пица", "пицу", "питца", "пиццу"],
     "суши": ["суши", "суси"],
     "ролл": ["ролл", "роллы"],
     "салат": ["салат"],
@@ -69,6 +70,9 @@ def normalize_request(message, menu):
     ]) and re.search(r"\d", message):
         return message
 
+    if os.environ.get("MK_ENABLE_OLLAMA") != "1":
+        return message
+
     try:
         response = httpx.post(
             "http://127.0.0.1:11434/api/generate",
@@ -100,7 +104,7 @@ def normalize_request(message, menu):
                     "num_predict": 64
                 }
             },
-            timeout=30
+            timeout=5
         )
         response.raise_for_status()
         import json

@@ -3,9 +3,10 @@ import json
 import re
 import secrets
 import sqlite3
+import os
 from pathlib import Path
 
-DB = Path.home() / ".mk_food_sessions.sqlite3"
+DB = Path(os.environ.get("MK_SESSION_DB", str(Path.home() / ".mk_food_sessions.sqlite3")))
 
 def connection():
     db = sqlite3.connect(DB)
@@ -118,9 +119,15 @@ def suggest_extras(state, menu):
     return result
 
 
-def cart_reply(state, text, menu):
+def cart_reply(state, text, menu, restaurants=None, delivery=None, now=None):
     msg = text.lower().strip().strip("!.?").replace("ё", "е")
 
+
+    if restaurants is not None and delivery is not None:
+        from checkout import reply
+        answer = reply(state, msg, restaurants, delivery, now)
+        if answer is not None:
+            return answer
 
     if msg in ["дополнения", "что добавить", "что посоветуешь"]:
         return suggest_extras(state, menu) or "Подходящих дополнений пока нет."
@@ -153,14 +160,12 @@ def cart_reply(state, text, menu):
 
     if msg in ["очисти корзину", "очистить корзину"]:
         state["cart"] = []
+        state.pop("checkout", None)
+        state["extras"] = []
         state["selected"] = None
         return "Корзина очищена."
 
-    if msg in ["оформить заказ", "оформи заказ"]:
-        return cart_text(state) + (
-            "\n\nЭто тестовый заказ. "
-            "В ресторан он не отправлен."
-        )
+
 
     remove = re.fullmatch(r"(?:удали|убери)\s+(\d+)", msg)
     if remove:
@@ -216,6 +221,7 @@ def cart_reply(state, text, menu):
                 return "Укажите количество от 1 до 99."
 
             item = state["selected"]
+            state["selected"] = None
 
             for existing in state["cart"]:
                 if all(existing[k] == item[k] for k in item):
