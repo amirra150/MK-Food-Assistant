@@ -4,6 +4,8 @@ import secrets
 import json
 from datetime import datetime, timezone
 from uuid import uuid4
+from pathlib import Path
+from fastapi.responses import HTMLResponse
 from fastapi import APIRouter, Depends, HTTPException, Header
 from order_state import connection
 
@@ -56,3 +58,10 @@ def resolve(ticket_id: str):
         row=db.execute("UPDATE operator_demo SET status='resolved' WHERE id=?", (ticket_id,))
         if not row.rowcount: raise HTTPException(404)
     return {"id":ticket_id,"status":"resolved","mode":"demo"}
+
+@router.get("", response_class=HTMLResponse)
+def dashboard():
+    return HTMLResponse(Path(__file__).with_name("operator_dashboard.html").read_text(encoding="utf-8"),
+                        headers={"Cache-Control":"no-store", "Referrer-Policy":"no-referrer",
+                                 "X-Frame-Options":"DENY", "X-Content-Type-Options":"nosniff",
+                                 "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'"})

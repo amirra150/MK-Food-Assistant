@@ -343,3 +343,6 @@ from operator_queue import router as operator_router
 app.include_router(operator_router)
 from whatsapp_adapter import router as whatsapp_router
 app.include_router(whatsapp_router)
+
+from whatsapp_outbox import router as outbox_router
+app.include_router(outbox_router)

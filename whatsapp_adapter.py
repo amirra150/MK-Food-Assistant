@@ -6,17 +6,18 @@ import os
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 from order_state import connection
+from whatsapp_outbox import stage
 
 router = APIRouter()
 def signature_ok(body, supplied, secret):
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    return bool(secret and hmac.compare_digest(expected, supplied or ""))
+    return bool(secret and hmac.compare_digest(expected.encode(), (supplied or "").encode()))
 
 @router.get("/whatsapp/webhook")
 def verify(request: Request):
     token = os.environ.get("MK_WHATSAPP_VERIFY_TOKEN", "")
     query = request.query_params
-    if not token or query.get("hub.mode") != "subscribe" or not hmac.compare_digest(token,query.get("hub.verify_token","")):
+    if not token or query.get("hub.mode") != "subscribe" or not hmac.compare_digest(token.encode(),query.get("hub.verify_token","").encode()):
         raise HTTPException(403)
     return PlainTextResponse(query.get("hub.challenge",""))
 
@@ -37,11 +38,13 @@ async def receive(request: Request):
         raise HTTPException(403)
     try:
         payload = json.loads(body)
+        if not isinstance(payload, dict): raise ValueError("expected object")
     except ValueError:
         raise HTTPException(400)
     from main import process_message
     # The sender is represented by a keyed hash, not a raw personal number.
     with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS whatsapp_demo (id TEXT PRIMARY KEY, reply TEXT NOT NULL)")
         for msg, phone_id in inbound(payload):
             sid = "wa_" + hmac.new(secret.encode(), msg["from"].encode(), hashlib.sha256).hexdigest()
@@ -67,6 +70,7 @@ async def receive(request: Request):
             else:
                 answer = "Пожалуйста, напишите текстом."
             db.execute("INSERT INTO whatsapp_demo VALUES (?,?)",(msg["id"],answer))
+            stage(db,msg["id"],msg["from"],phone_id,answer)
             db.execute("INSERT OR REPLACE INTO sessions VALUES (?,?)",(sid,json.dumps(state,ensure_ascii=False)))
     # No replies, orders, or payment requests leave this process.
     return {"status":"accepted","mode":"dry_run"}
