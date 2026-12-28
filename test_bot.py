@@ -87,7 +87,8 @@ class BotTests(unittest.TestCase):
         self.assertFalse(available_at(s["cart"],R,D,datetime(2026,12,29,0,30,tzinfo=TZ),n,"delivery"))
         self.assertIn("afsona",open_names(R,datetime(2026,12,29,1,0,tzinfo=TZ)))
     def test_allergy(self):
-        self.assertIn("оператор",main.process_message(state(),"У меня аллергия"))
+        with patch("operator_queue.enqueue",return_value="DEMO-TEST"):
+            self.assertIn("оператор",main.process_message(state(),"У меня аллергия"))
     def test_confirmation_time_recheck(self):
         s=cart()
         for msg in ("оформить заказ","доставка","город","Тест 10","13:00","карта"):

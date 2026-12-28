@@ -125,7 +125,7 @@ def cart_reply(state, text, menu, restaurants=None, delivery=None, now=None):
 
     if restaurants is not None and delivery is not None:
         from checkout import reply
-        answer = reply(state, msg, restaurants, delivery, now)
+        answer = reply(state, msg, restaurants, delivery, now, original_text=text)
         if answer is not None:
             return answer
 

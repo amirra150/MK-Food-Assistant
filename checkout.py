@@ -71,7 +71,7 @@ def summary(state, delivery):
     lines += [f'Время: {datetime.fromisoformat(c["time"]).strftime("%d.%m %H:%M")}', f'Оплата: {c["payment"]}', 'Итоговую цену подтверждает оператор. Напишите «Подтвердить» или «Отмена».']
     return "\n".join(lines)
 
-def reply(state, msg, restaurants, delivery, now=None):
+def reply(state, msg, restaurants, delivery, now=None, original_text=None):
     now = now or now_local()
     start = bool(re.fullmatch(r"(?:хочу\s+)?(?:оформить заказ|оформи заказ|оформляем заказ|можно заказать|это все|заказды рәсімдеу|тапсырыс беру)", msg))
     c = state.get("checkout")
@@ -86,6 +86,9 @@ def reply(state, msg, restaurants, delivery, now=None):
         return "Вам удобнее доставка или самовывоз? / Жеткізу ме, әлде алып кету ме?"
     if not c:
         return None
+    if msg in ("корзина","покажи корзину","моя корзина","себет"):
+        from order_state import cart_text
+        return cart_text(state)+"\nЧтобы продолжить, ответьте на предыдущий вопрос."
     stage = c["stage"]
     if stage == "mode":
         if msg in ("доставка", "доставку", "с доставкой", "жеткізу"):
@@ -118,9 +121,9 @@ def reply(state, msg, restaurants, delivery, now=None):
             return "Уточните улицу и номер дома."
         if c["zone"] == "city" and any(x.casefold() in msg for x in delivery["suburb"]):
             c["zone"] = "suburb"
-            c.update(address=msg, stage="time")
+            c.update(address=(original_text or msg).strip(), stage="time")
             return "Адрес относится к пригороду. Доставка: " + delivery_quote(state["cart"], delivery, "suburb") + ". На какое время?"
-        c.update(address=msg, stage="time")
+        c.update(address=(original_text or msg).strip(), stage="time")
         return "На какое время? Например, «завтра 12:30» или «как можно скорее»."
     if stage == "time":
         t = parse_time(msg, now)
@@ -149,7 +152,7 @@ def reply(state, msg, restaurants, delivery, now=None):
         rs = restaurants
         if c["mode"] == "pickup":
             rs = [{**r, "branches": [b for b in r["branches"] if f'{r["name"]}: {b["address"]}' == c["pickup"]]} for r in restaurants]
-        if not available_at(state["cart"], rs, delivery, datetime.fromisoformat(c["time"]), now, c["mode"]):
+        if not state["cart"] or not available_at(state["cart"], rs, delivery, datetime.fromisoformat(c["time"]), now, c["mode"]):
             c["stage"] = "time"
             return "Время уже недоступно. Выберите новое, например «как можно скорее»."
         identifier = "DEMO-" + uuid4().hex[:8].upper()

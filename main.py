@@ -54,19 +54,35 @@ def chat(data: Message, request: Request, response: Response):
     finally:
         save_session(sid, state)
 
-def process_message(state, message):
+def process_message(state, message, db=None):
+    from dialogue import language, normalize_command, localize
+    from operator_queue import enqueue, capture_order
     if not message.strip():
         return "Напишите сообщение."
-    if any(w in message.lower() for w in ("аллерг", "аллергия", "аллерген")):
-        return "Информацию об аллергенах необходимо уточнить у оператора. Без подтверждения кухни безопасность блюда не гарантируется."
-    if message.lower().strip(" !?.") in ("оператор", "позовите оператора", "человек", "оператормен сөйлесу"):
-        return "Для демо: требуется живой оператор. Реальная передача пока не подключена."
+    preferred = language(state,message)
+    if preferred: return preferred
+    message = normalize_command(message) if not state.get("checkout",{}).get("stage") == "address" else message
+    if any(w in message.lower() for w in ("аллерг", "аллерген")):
+        identifier=enqueue("allergy",{"reason":"allergen_question","demo_only":True},db=db)
+        return localize(state,"Информацию об аллергенах необходимо уточнить у оператора. Без подтверждения кухни безопасность блюда не гарантируется.") + f" DEMO: {identifier}."
+    if message.lower().strip(" !?.") in ("оператор", "позовите оператора", "человек", "связаться с оператором", "оператормен сөйлесу"):
+        identifier=enqueue("support",{"reason":"operator_requested","demo_only":True},db=db)
+        return f"Тестовое обращение {identifier} в локальной очереди. Реальные сообщения не отправлены."
+    if message.lower() in ("спасибо","благодарю","рақмет"):
+        return "Оқасы жоқ! Тағы қандай тағам керек?" if state.get("lang")=="kk" else "Пожалуйста! Чем ещё могу помочь?"
+    if message.lower() in ("рестораны","список ресторанов","мейрамханалар"):
+        from restaurant_hours import open_names
+        available=open_names(restaurants)
+        return "\n".join(f'{r["name"]} — '+("открыт" if r["name"].lower() in available else "закрыт") for r in restaurants)
+    previous=state.get("last_demo_order",{}).get("id")
     answer = cart_reply(state, message, menu, restaurants, database["delivery"])
     if answer is not None:
-        return answer
+        if state.get("last_demo_order",{}).get("id") != previous:
+            capture_order(state,db=db)
+        return localize(state,answer)
     state["selected"] = None
     state["results"] = []
-    return search_chat(Message(message=message), state)["reply"]
+    return localize(state,search_chat(Message(message=message), state)["reply"])
 
 def search_chat(data: Message, state):
 
@@ -96,23 +112,29 @@ def search_chat(data: Message, state):
     if match:
         budget = int(match.group(1).replace(" ", ""))
 
-    words = [
-        "донер", "бургер", "пицц", "суши", "ролл",
-        "салат", "суп", "паст", "стейк", "куриц",
-        "говядин", "плов", "шашлык", "десерт", "кофе"
-    ]
+    from assistant_nlp import FOODS
+    words = list(FOODS)
 
     keywords = [w for w in words if w in message]
 
-    cheap = any(w in message for w in ["недорог", "дешев", "бюджетн"])
+    cheap = any(w in message for w in ["недорог", "дешев", "бюджетн", "арзан"])
+    # Keep only positive constraints; ingredient exclusions require kitchen confirmation.
+    if re.search(r"\b(?:без|исключить|алмаймын)\s+(?:лук|мяс|молок|орех|глютен|сыр|сахар|куриц|яйц|рыб)", message):
+        return {"reply":"Состав и возможность исключить ингредиент нужно уточнить у оператора. Не могу гарантировать его отсутствие."}
+    followup = bool(re.fullmatch(r"(?:до|на|за)\s+\d[\d ]*(?:\s*(?:тенге|тг|₸))?|подешевле|дешевле|арзан",message))
+    previous = state.get("search_context",{}) if followup else {}
+    if not keywords and previous.get("keywords"): keywords=previous["keywords"]
+    if not chosen_restaurant and previous.get("restaurant"): chosen_restaurant=previous["restaurant"]
+    if budget is None and followup and previous.get("budget"): budget=previous["budget"]
+    if followup: cheap=True
+    state["search_context"]={"keywords":keywords,"restaurant":chosen_restaurant,"budget":budget}
 
     results = [i for i in menu if i["price_kzt"] > 0]
 
     if keywords:
         results = [
             i for i in results
-            if all(w in i["name"].lower().replace("ё", "е")
-                   for w in keywords)
+            if all(w in i["name"].lower().replace("ё", "е") or ("/" not in i["category"] and " и " not in i["category"] and w in i["category"].lower().replace("ё", "е")) for w in keywords)
         ]
     elif budget is None and not cheap and not chosen_restaurant and not any(w in message for w in ("остр", "ащы")):
         results = [
@@ -243,6 +265,7 @@ button:disabled { opacity: 0.5; }
 <div class="chat">
 <header>
 <h2>MK Food Assistant</h2>
+<label for="language">Язык диктовки / Тіл:</label> <select id="language"><option value="ru-RU">Русский</option><option value="kk-KZ">Қазақша</option></select>
 Ваш персональный помощник MK Family
 </header>
 
@@ -271,7 +294,7 @@ if (SpeechRecognition) {
     voice.hidden = false;
     voice.onclick = () => {
         const recognition = new SpeechRecognition();
-        recognition.lang = "ru-RU";
+        recognition.lang = document.getElementById("language").value;
         recognition.onresult = event => { input.value = event.results[0][0].transcript; input.focus(); };
         recognition.onerror = () => addMessage("Диктовка недоступна. Введите текст вручную.");
         try { recognition.start(); } catch { addMessage("Не удалось включить микрофон."); }
@@ -316,5 +339,7 @@ document.getElementById("chatForm").onsubmit = async (e) => {
 </body>
 </html>
 """
+from operator_queue import router as operator_router
+app.include_router(operator_router)
 from whatsapp_adapter import router as whatsapp_router
 app.include_router(whatsapp_router)

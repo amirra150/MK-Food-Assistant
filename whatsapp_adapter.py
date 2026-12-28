@@ -1,4 +1,4 @@
-"""WhatsApp webhook in safe dry-run mode; no outbound Meta calls."""
+"""WhatsApp webhook in safe dry-run mode; no outbound messages; optional allowlisted test media retrieval."""
 import hashlib
 import hmac
 import json
@@ -25,7 +25,7 @@ def inbound(payload):
         for change in entry.get("changes", []):
             for msg in change.get("value", {}).get("messages", []):
                 if msg.get("id") and msg.get("from"):
-                    yield msg
+                    yield msg, change.get("value", {}).get("metadata", {}).get("phone_number_id", "")
 
 @router.post("/whatsapp/webhook")
 async def receive(request: Request):
@@ -43,16 +43,27 @@ async def receive(request: Request):
     # The sender is represented by a keyed hash, not a raw personal number.
     with connection() as db:
         db.execute("CREATE TABLE IF NOT EXISTS whatsapp_demo (id TEXT PRIMARY KEY, reply TEXT NOT NULL)")
-        for msg in inbound(payload):
+        for msg, phone_id in inbound(payload):
             sid = "wa_" + hmac.new(secret.encode(), msg["from"].encode(), hashlib.sha256).hexdigest()
             if db.execute("SELECT 1 FROM whatsapp_demo WHERE id=?", (msg["id"],)).fetchone():
                 continue
             row = db.execute("SELECT data FROM sessions WHERE id=?", (sid,)).fetchone()
             state = json.loads(row[0]) if row else {"results":[], "cart":[], "selected":None}
             if msg.get("type") == "text":
-                answer = process_message(state, msg.get("text",{}).get("body","")[:4000])
+                answer = process_message(state, msg.get("text",{}).get("body","")[:4000], db=db)
             elif msg.get("type") == "audio":
-                answer = "Голосовое сообщение получено. Распознавание WhatsApp ещё не подключено; напишите текстом."
+                from whatsapp_media import recognize
+                from voice_transcription import VoiceUnavailable
+                try:
+                    transcript = recognize(msg.get("audio",{}).get("id",""),msg["from"],phone_id)
+                    # Voice cannot confirm an order; review and explicitly confirm in text.
+                    from dialogue import normalize_command
+                    if state.get("checkout",{}).get("stage") == "confirm" or normalize_command(transcript) in ("подтвердить","да","подтверждаю","подтвердить заказ"):
+                        answer = "Для подтверждения тестового заказа напишите «Подтвердить» текстом."
+                    else:
+                        answer = process_message(state,transcript,db=db)
+                except VoiceUnavailable:
+                    answer = "Распознавание голосового недоступно. Напишите текстом."
             else:
                 answer = "Пожалуйста, напишите текстом."
             db.execute("INSERT INTO whatsapp_demo VALUES (?,?)",(msg["id"],answer))
