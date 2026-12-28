@@ -6,8 +6,7 @@ from uuid import uuid4
 from restaurant_hours import schedules
 
 TZ = ZoneInfo("Asia/Aqtobe")
-def now_local():
-    return datetime.now(TZ)
+from demo_clock import now_local
 
 def fits(obj, start, end):
     """One branch must cover the full interval, including overnight hours."""

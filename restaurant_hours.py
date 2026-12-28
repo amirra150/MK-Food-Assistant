@@ -1,6 +1,7 @@
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from demo_clock import now_local
 
 def minutes(t):
     h, m = map(int, t.split(":"))
@@ -17,7 +18,7 @@ def schedules(obj):
             yield from schedules(value)
 
 def open_names(restaurants, now=None):
-    now = now or datetime.now(ZoneInfo("Asia/Aqtobe"))
+    now = now or now_local()
     t = now.hour * 60 + now.minute
     names = set()
     for r in restaurants:
