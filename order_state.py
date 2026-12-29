@@ -156,7 +156,7 @@ def cart_reply(state, text, menu):
         state["selected"] = None
         return "Корзина очищена."
 
-    if msg in ["оформить заказ", "оформи заказ"]:
+    if any(phrase in msg for phrase in ["оформить заказ", "оформи заказ", "оформляем заказ", "подтвердить заказ"]):
         return cart_text(state) + (
             "\n\nЭто тестовый заказ. "
             "В ресторан он не отправлен."
