@@ -105,7 +105,7 @@ def allergy_reply(state,text,menu,restaurants,db=None):
     if food:
         matching=[i for i in candidates if any(k in norm(i["name"]+" "+i["category"]) for k in food)]
         if matching: candidates=matching
-    candidates.sort(key=lambda i:(i["category"] not in simple_categories, i["category"] in ("Комбо","Донер Кебаб","Бургер","Бургеры и сэндвичи"), i["price_kzt"],i["name"]))
+    candidates.sort(key=lambda i:(not is_main(i), i["category"] in ("Комбо","Донер Кебаб","Бургер","Бургеры и сэндвичи"), i["price_kzt"],i["name"]))
     distinct=[]
     for item in candidates:
         if item["restaurant"] not in {x["restaurant"] for x in distinct}: distinct.append(item)

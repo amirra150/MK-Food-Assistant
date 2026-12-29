@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: mk-food-assistant-jury
+    runtime: python
+    plan: free
+    branch: feat/demo-checkout-2027
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m uvicorn public_demo:app --host 0.0.0.0 --port $PORT --no-access-log
+    healthCheckPath: /health
+    envVars:
+      - key: MK_ENABLE_OLLAMA
+        value: "0"

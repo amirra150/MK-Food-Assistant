@@ -8,23 +8,30 @@ CUISINES = {
     "азиат": ("Wok Point", "Afsona Family"),
     "казах": ("Sarqyt",),
     "восточ": ("AFSONA", "Afsona Family"),
-    "турец": ("Taksim Fast Food", "NAN Cakes&Bakes"),
+    "турец": ("Taksim Fast Food", "Sarqyt", "NAN Cakes&Bakes"),
     "европ": ("NAN Cakes&Bakes", "Traveler's Coffee"),
     "фастфуд": ("Taksim Fast Food", "Friday"),
 }
 MAIN = {"Горячие блюда","Основные блюда","Донер Кебаб","Бургер","Бургеры и сэндвичи",
         "Воккер","Дурум","Мангал","Блюда на мангале","Лагманы","Паста","Кебабы",
         "Пицца","Пиццеты","Пицца/Пиде","Турецкая кухня","Блюда из печи",
-        "Азия","Паста и Азия","Детское меню"}
+        "Азия","Паста и Азия","Детское меню","Роллы","Японская кухня"}
 NUMBERS = {"один":1,"одного":1,"два":2,"двое":2,"двух":2,"двоих":2,"три":3,"трое":3,"троих":3,"троем":3,
-           "четыре":4,"четверо":4,"пять":5,"шесть":6,"екі":2,"еки":2,"үш":3,"уш":3,
-           "бір":1,"бир":1,"төрт":4,"торт":4,"бес":5,"алты":6}
+           "четыре":4,"четверо":4,"четверых":4,"пять":5,"пятерых":5,"шесть":6,"шестерых":6,"семь":7,"семерых":7,"восемь":8,"восьмерых":8,"девять":9,"десять":10,"екі":2,"еки":2,"үш":3,"уш":3,
+           "бір":1,"бир":1,"төрт":4,"торт":4,"бес":5,"алты":6,"жеті":7,"жети":7,"сегіз":8,"сегиз":8,"тоғыз":9,"тогыз":9,"он":10}
 KK = re.compile(r"маған|маган|адамға|адамга|тамақ|тамак|бірдеңе|бирдене|керек|теңге|тенге.*адам")
 def norm(text):
     return text.lower().replace("ё","е").replace("\u00a0"," ").strip(" !?.")
 def count(text):
-    m=re.search(r"(?:нас\s+|на\s+|для\s+)?(\d{1,2}|"+ "|".join(NUMBERS)+r")\s*(?:человек|людей|гост[яей]+|персон|адам|порци)",text)
-    if not m: m=re.search(r"\b(?:нас|накорм[ии]|для|на)\s+(\d{1,2}|"+ "|".join(NUMBERS)+r")\b",text)
+    number=r"(?:\d{1,2}|"+ "|".join(sorted(NUMBERS,key=len,reverse=True))+r")"
+    m=re.search(r"(?<!\w)("+number+r")\s*(?:человек\w*|людей|гост[яей]+|персон\w*|адам\w*|порци\w*)\b",text)
+    if not m:
+        m=re.search(r"\b(?:нас|накорм[ии])\s+("+number+r")\b(?![\d:])",text)
+    if not m:
+        # A bare number following «на» could be time, money or an address.
+        m=re.search(r"\b(?:для|на)\s+("+"|".join(sorted(NUMBERS,key=len,reverse=True))+r")\b",text)
+    if not m:
+        m=re.search(r"\b(?:для|на)\s+(\d{1,2})\b(?!\s*(?:[:.,/]|тг\b|тенге|теңге|₸|тыс|час|мин))",text)
     if not m: return None
     v=m.group(1)
     return int(v) if v.isdigit() else NUMBERS[v]
@@ -46,6 +53,25 @@ def allowed(i, constraint):
     return True
 def is_main(i):
     return i["category"] in MAIN and not re.search(r"соус|гренки|хлеб|лепешка",i["name"].lower())
+def cuisine_item(i, kind):
+    """Mixed-cuisine menus need dish-level filtering, not just a restaurant label."""
+    if not kind: return True
+    name=norm(i["name"])
+    cat=i["category"]
+    restaurant=i["restaurant"]
+    if kind=="азиат":
+        return cat in {"Воккер","Роллы","Японская кухня","Азия"} or bool(re.search(r"рамен|том.?ям|лагман|сомян|тибян|токпокки|удон|фунчоз|жарен[н]?ый рис|wok",name))
+    if kind=="казах":
+        return restaurant=="Sarqyt" and cat!="Турецкая кухня"
+    if kind=="турец":
+        if restaurant=="Taksim Fast Food": return cat in {"Донер Кебаб","Дурум","Пицца/Пиде"} and ("пицц" not in name)
+        return cat=="Турецкая кухня" or bool(re.search(r"кефте|люля|кофте|искандер|пиде|адан[аы]|инчик",name))
+    if kind=="европ":
+        return cat not in {"Азия","Турецкая кухня"} and not re.search(r"том.?ям|wok|удон|жарен[н]?ый рис|кефте|люля|рамен",name)
+    if kind=="восточ":
+        return not re.search(r"спагетти|фетучини|шницель|паст[аы]|ролл|бургер|пицц",name) and cat!="Японская кухня"
+    return True
+
 def line(i):
     return f'{i["name"]} — {i["price_kzt"]} ₸ ({i["restaurant"]})'
 def group_plan(items,n,b):
@@ -69,14 +95,17 @@ def show_plans(state,ctx,menu,restaurants,delivery=None):
     names=set(CUISINES[k]) if k else {r["name"] for r in restaurants}
     if ctx.get("restaurant"): names &= {ctx["restaurant"]}
     opened=open_names(restaurants)
-    available=[i for i in menu if i["restaurant"] in names and i["restaurant"].lower() in opened and i["price_kzt"]>0 and is_main(i) and allowed(i,sp)]
+    available=[i for i in menu if i["restaurant"] in names and i["restaurant"].lower() in opened and i["price_kzt"]>0 and is_main(i) and allowed(i,sp) and cuisine_item(i,k)]
     if state.get("dietary_context"):
         from customer_intents import contains_avoided
         available=[i for i in available if not contains_avoided(i,state["dietary_context"])]
     if ctx.get("food"):
-        available=[i for i in available if ctx["food"] in i["name"].lower().replace("ё","е")]
+        available=[i for i in available if ctx["food"] in norm(i["name"]+" "+i["category"])]
+    for ingredient in ctx.get("ingredients",[]):
+        available=[i for i in available if ingredient in norm(i["name"]+" "+(i.get("description") or "")+" "+(i.get("composition") or ""))]
     if not available:
         state.pop("recommend_pending",None)
+        state["plans"]=[]
         return "Подходящих открытых ресторанов или блюд с этими условиями нет. Измените кухню или ограничения. / Басқа тағамды таңдаңыз."
     choices=[]
     remaining=b-total(state["cart"])
@@ -101,7 +130,9 @@ def show_plans(state,ctx,menu,restaurants,delivery=None):
     state.pop("recommend_pending",None)
     state["plans"]=[]
     kk=state.get("lang")=="kk"
-    out=[f"{n} адамға, бюджет {b} ₸ (жеткізу бөлек)." if kk else f"Подбор на {n} чел., бюджет {b} ₸ (без доставки)."]
+    out=[f"{n} адамға, бюджет {b} ₸." if kk else f"Подбор на {n} чел., бюджет {b} ₸."]
+    if state.get("budget_delivery"): out.append("Учитываю минимальную стоимость доставки; точную цену уточняет оператор.")
+    else: out.append("Жеткізу бөлек." if kk else "Доставка отдельно.")
     for j,(name,plan,p) in enumerate(choices[:2],1):
         r=next(r for r in restaurants if r["name"]==name)
         out.append(f"\n{j} жинақ — {name} ({r['cuisine']})" if kk else f"\nНабор {j} — {name} ({r['cuisine']}). Подходит по кухне и бюджету:")
@@ -109,6 +140,7 @@ def show_plans(state,ctx,menu,restaurants,delivery=None):
         out.append(f"Барлығы: {p} ₸. Әр адамға бір негізгі тағам; порцияны оператор нақтылайды." if kk else f"Итого: {p} ₸. По одной основной позиции на гостя; размер порций уточняет оператор.")
         state["plans"].append([dict(name=i["name"],restaurant=i["restaurant"],price_kzt=i["price_kzt"],qty=q) for i,q in plan])
     out.append("Напишите «Добавить набор 1» или «Набор 2» для выбора. / «1 набор» деп жазыңыз.")
+    if state.get("dietary_context"): out.append("Полный состав и отсутствие нежелательных ингредиентов уточняет кухня.")
     if sp=="mild": out.append("По базе блюда неострые; кухня отдельно не подтверждала.")
     return "\n".join(out)
 
@@ -165,6 +197,8 @@ def handle(state,text,menu,restaurants,delivery=None):
     if pending and not n and number is not None and number<=30 and not ctx.get("n"): ctx["n"]=number
     if pending and b is None and number is not None and number>30: ctx["budget"]=number
     if pending and t in NUMBERS: ctx["n"]=NUMBERS[t]
+    requested_ingredients=[x for x in ("ананас","гриб","лосос","кревет","бекон") if x in normalized]
+    if requested_ingredients: ctx["ingredients"]=requested_ingredients
     chosen=next((r["name"] for r in sorted(restaurants,key=lambda r:-len(r["name"])) if r["name"].lower() in t),None)
     if chosen: ctx["restaurant"]=chosen
     state["recommend_pending"]=ctx
@@ -178,6 +212,21 @@ def handle(state,text,menu,restaurants,delivery=None):
         return "Жалпы бюджет қанша теңге?" if state.get("lang")=="kk" else "Какой общий бюджет на всех, в тенге? / Жалпы бюджет қанша?"
     # For genuinely impossible budget, provide a grounded answer without an extra question.
     if ctx["budget"]<1000*ctx["n"]: return show_plans(state,ctx,menu,restaurants,delivery)
+    if ctx.get("food") and ctx.get("ingredients"):
+        matches=[i for i in menu if i["restaurant"].lower() in open_names(restaurants)
+                 and (not ctx.get("restaurant") or i["restaurant"]==ctx["restaurant"])
+                 and (not ctx.get("cuisine") or i["restaurant"] in CUISINES[ctx["cuisine"]])
+                 and ctx["food"] in norm(i["name"]+" "+i["category"])
+                 and all(x in norm(i["name"]+" "+(i.get("description") or "")+" "+(i.get("composition") or "")) for x in ctx["ingredients"])]
+        if not matches:
+            state.pop("recommend_pending",None)
+            options=[i for i in menu if i["restaurant"].lower() in open_names(restaurants)
+                     and ctx["food"] in norm(i["name"]) and 0<i["price_kzt"]*ctx["n"]<=ctx["budget"]
+                     and allowed(i,ctx.get("spicy")) and not contains_avoided(i,state.get("dietary_context",{}))]
+            if options:
+                item=min(options,key=lambda i:i["price_kzt"])
+                return f"В меню не нашла запрошенное сочетание. Реальная альтернатива, с другим составом или рестораном: {item['name']} — {item['price_kzt']} ₸ ({item['restaurant']}). На {ctx['n']} чел. по одной позиции: {item['price_kzt']*ctx['n']} ₸. Подойдёт другой вариант?"
+            return "В меню не нашла запрошенное сочетание в открытых ресторанах и в рамках бюджета. Измените блюдо или бюджет."
     if not ctx.get("spicy") and not k and not ctx.get("cuisine"):
         return "Острое или неострое? / Ащы ма, ащы емес пе? Можно ответить «без разницы»."
     return show_plans(state,ctx,menu,restaurants,delivery)

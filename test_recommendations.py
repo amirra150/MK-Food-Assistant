@@ -58,3 +58,32 @@ class JuryTests(unittest.TestCase):
         q=delivery_quote([{"restaurant":"A","qty":1,"price_kzt":6000},{"restaurant":"B","qty":1,"price_kzt":8000}],main.database["delivery"],"city")
         self.assertIn("A: от 600",q)
         self.assertIn("B: бесплатно",q)
+
+
+    def test_cuisine_is_dish_specific(self):
+        from recommendations import cuisine_item
+        for query,kind in [("Хочу азиатское на двоих до 7000","азиат"),("Хочу турецкую кухню на двоих до 7000","турец")]:
+            self.s=state()
+            self.send(query)
+            self.valid_plans(2,7000)
+            for plan in self.s["plans"]:
+                for x in plan:
+                    item=next(i for i in main.menu if all(i[k]==x[k] for k in ("name","restaurant","price_kzt")))
+                    self.assertTrue(cuisine_item(item,kind))
+                    self.assertNotIn("Спагетти",item["name"])
+
+    def test_number_and_time_are_distinct(self):
+        from recommendations import count
+        self.assertIsNone(count("хочу заказать на 19:00"))
+        self.assertEqual(count("нас семь человек"),7)
+        self.assertEqual(count("маған жеті адамға тамақ керек"),7)
+        self.assertEqual(count("на 2 человека"),2)
+        self.send("Нас семь человек, до 15000 тг")
+        self.send("без разницы")
+        self.valid_plans(7,15000)
+
+    def test_group_missing_ingredient(self):
+        reply=self.send("Хочу пиццу с ананасами из Sarqyt на двоих до 7000")
+        self.assertIn("не нашла запрошенное сочетание",reply)
+        self.assertFalse(self.s["cart"])
+        self.assertFalse(self.s["plans"])
