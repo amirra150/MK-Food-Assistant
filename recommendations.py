@@ -2,6 +2,7 @@
 import re
 from order_state import cart_text, remember
 from restaurant_hours import open_names
+from order_rules import total, budget_problem, integer, additions_problem, delivery_costs
 
 CUISINES = {
     "азиат": ("Wok Point", "Afsona Family"),
@@ -28,17 +29,14 @@ def count(text):
     v=m.group(1)
     return int(v) if v.isdigit() else NUMBERS[v]
 def budget(text):
-    m=re.search(r"(\d[\d ]*)\s*(тысяч\w*|тыс\.?|мың|мын|тенге|теңге|тг|₸)",text)
-    if m:
-        return min(100000000,int(m[1].replace(" ",""))*(1000 if m[2].startswith(("тыс","мың","мын")) else 1))
-    m=re.search(r"(?:до|бюджет[: ]*|за|на)\s*(\d[\d ]{2,})",text)
-    return min(100000000,int(m[1].replace(" ",""))) if m else None
+    from customer_intents import money
+    return money(text)
 def cuisine(text):
     for a,b in [("қазақ","казах"),("казак","казах"),("азия","азиат"),("шығыс","восточ"),("шыгыс","восточ"),("түрік","турец"),("турик","турец"),("еуроп","европ")]:
         text=text.replace(a,b)
     return next((k for k in CUISINES if k in text),None)
 def spicy(text):
-    if re.search(r"не\s*остр|без остр|ащы емес|ашы емес|ащысыз",text): return "mild"
+    if re.search(r"не\s*остр|без остр|не\s+(?:люблю|ем|хочу|переношу)\s+остр|не\s+было\s+остр|ащы емес|ашы емес|ащысыз|ащы болмасын|ащы (?:ұнамайды|унамайды|жемеймін|жемеймин)|ашы болмасын",text): return "mild"
     if re.search(r"остр|ащы|ашы",text): return "hot"
     if text in ("без разницы","любое","любая","все равно","бәрібір","барибир"): return "any"
     return None
@@ -66,22 +64,33 @@ def group_plan(items,n,b):
     if options: return max(options,key=lambda x:(x[0]-abs(x[1][0][0]["price_kzt"]-x[1][1][0]["price_kzt"])*n//3,x[0]))[1]
     x=max((i for i in items if i["price_kzt"]*n<=b),key=lambda i:i["price_kzt"])
     return [(x,n)]
-def show_plans(state,ctx,menu,restaurants):
+def show_plans(state,ctx,menu,restaurants,delivery=None):
     n,b,k,sp=ctx["n"],ctx["budget"],ctx.get("cuisine"),ctx.get("spicy")
     names=set(CUISINES[k]) if k else {r["name"] for r in restaurants}
     if ctx.get("restaurant"): names &= {ctx["restaurant"]}
     opened=open_names(restaurants)
     available=[i for i in menu if i["restaurant"] in names and i["restaurant"].lower() in opened and i["price_kzt"]>0 and is_main(i) and allowed(i,sp)]
+    if state.get("dietary_context"):
+        from customer_intents import contains_avoided
+        available=[i for i in available if not contains_avoided(i,state["dietary_context"])]
     if ctx.get("food"):
         available=[i for i in available if ctx["food"] in i["name"].lower().replace("ё","е")]
     if not available:
         state.pop("recommend_pending",None)
         return "Подходящих открытых ресторанов или блюд с этими условиями нет. Измените кухню или ограничения. / Басқа тағамды таңдаңыз."
     choices=[]
+    remaining=b-total(state["cart"])
     for name in sorted(names):
-        plan=group_plan([i for i in available if i["restaurant"]==name],n,b)
+        plan=group_plan([i for i in available if i["restaurant"]==name],n,remaining)
+        if plan and delivery and state.get("budget_delivery"):
+            entries=[dict(i,qty=q) for i,q in plan]
+            if additions_problem(state,entries,delivery):
+                fees=sum(delivery_costs(state["cart"]+entries,delivery,"city").values())
+                plan=group_plan([i for i in available if i["restaurant"]==name],n,remaining-fees)
+                if plan and additions_problem(state,[dict(i,qty=q) for i,q in plan],delivery):plan=None
         if plan: choices.append((name,plan,sum(i["price_kzt"]*qty for i,qty in plan)))
     if not choices:
+        state["plans"]=[]
         x=min(available,key=lambda i:i["price_kzt"])
         state["recommend_pending"]=ctx
         state["recommend_context"]=ctx
@@ -103,7 +112,7 @@ def show_plans(state,ctx,menu,restaurants):
     if sp=="mild": out.append("По базе блюда неострые; кухня отдельно не подтверждала.")
     return "\n".join(out)
 
-def handle(state,text,menu,restaurants):
+def handle(state,text,menu,restaurants,delivery=None):
     t=norm(text)
     if KK.search(t): state["lang"]="kk"
     if re.search(r"без\s+(?:молоч|молок|орех|лук|глютен|мяс|сыр|яйц)|вегетариан|сүтсіз|етсіз",t):
@@ -118,13 +127,15 @@ def handle(state,text,menu,restaurants):
         plan=plans[idx]
         if any(x["restaurant"].lower() not in open_names(restaurants) for x in plan):
             return "Ресторан уже закрылся. Сделайте новый подбор."
+        problem=additions_problem(state,plan,delivery)
+        if problem: return problem
         for item in plan:
             existing=next((x for x in state["cart"] if all(x[k]==item[k] for k in ("name","restaurant","price_kzt"))),None)
             if existing: existing["qty"]+=item["qty"]
             else: state["cart"].append(item.copy())
         state["plans"]=[]
         from order_state import suggest_extras
-        return "Набор добавлен!\n"+cart_text(state)+suggest_extras(state,menu)+"\nДля продолжения: «Оформить заказ»."
+        return "Набор добавлен!\n"+cart_text(state)+suggest_extras(state,menu,restaurants,delivery=delivery)+"\nДля продолжения: «Оформить заказ»."
     if re.search(r"(?:через|за)\s*([0-9]{1,3})\s*мин",t):
         m=re.search(r"(?:через|за)\s*([0-9]{1,3})\s*мин",t)
         if int(m[1])<60: return "За это время заказ не успеет: минимально 60 минут. При оформлении подберу ближайшее доступное время; оно зависит от графика ресторана."
@@ -150,20 +161,23 @@ def handle(state,text,menu,restaurants):
     ctx=dict(pending or (prev if follow else {}) or {})
     for key,value in (("n",n),("budget",b),("cuisine",k),("spicy",sp),("food",food)):
         if value is not None: ctx[key]=value
-    if pending and not n and t.isdigit() and int(t)<=30 and not ctx.get("n"): ctx["n"]=int(t)
-    if pending and b is None and t.isdigit() and int(t)>30: ctx["budget"]=int(t)
+    number=integer(t)
+    if pending and not n and number is not None and number<=30 and not ctx.get("n"): ctx["n"]=number
+    if pending and b is None and number is not None and number>30: ctx["budget"]=number
     if pending and t in NUMBERS: ctx["n"]=NUMBERS[t]
     chosen=next((r["name"] for r in sorted(restaurants,key=lambda r:-len(r["name"])) if r["name"].lower() in t),None)
     if chosen: ctx["restaurant"]=chosen
     state["recommend_pending"]=ctx
     state["plans"]=[]
     if ctx.get("budget") is not None: state["budget_limit"]=ctx["budget"]
+    from customer_intents import budget_includes_delivery, contains_avoided
+    if budget_includes_delivery(t):state["budget_delivery"]=True
     if not 1<=ctx.get("n",0)<=30:
         return "Неше адамға? (1–30)" if state.get("lang")=="kk" else "На сколько человек? (1–30) / Неше адамға?"
     if not ctx.get("budget"):
         return "Жалпы бюджет қанша теңге?" if state.get("lang")=="kk" else "Какой общий бюджет на всех, в тенге? / Жалпы бюджет қанша?"
     # For genuinely impossible budget, provide a grounded answer without an extra question.
-    if ctx["budget"]<1000*ctx["n"]: return show_plans(state,ctx,menu,restaurants)
+    if ctx["budget"]<1000*ctx["n"]: return show_plans(state,ctx,menu,restaurants,delivery)
     if not ctx.get("spicy") and not k and not ctx.get("cuisine"):
         return "Острое или неострое? / Ащы ма, ащы емес пе? Можно ответить «без разницы»."
-    return show_plans(state,ctx,menu,restaurants)
+    return show_plans(state,ctx,menu,restaurants,delivery)

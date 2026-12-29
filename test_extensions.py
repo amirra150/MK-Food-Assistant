@@ -18,7 +18,9 @@ class ExtendedTests(unittest.TestCase):
             self.assertTrue(s["results"])
             main.process_message(s,"Таңдаймын 1")
             main.process_message(s,"екі")
-            self.assertEqual(s["cart"][0]["qty"],2)
+            self.assertFalse(s["cart"], "The quantity must not exceed the total budget")
+            main.process_message(s,"бір")
+            self.assertEqual(s["cart"][0]["qty"],1)
             self.assertIn("Себет",main.process_message(s,"себет"))
     def test_followup_budget(self):
         s=state()

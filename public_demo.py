@@ -38,16 +38,16 @@ def page():
         'Демонстрация · реальные заказы не отправляются.<br>Используйте только вымышленные данные.<br>'
         '<label><input type="checkbox" id="demoTime" checked style="width:auto"> Демо-время 12:00 (Актобе)</label>'
     ).replace(
-        "JSON.stringify({message: message})",
-        'JSON.stringify({message: message, demo_time: document.getElementById("demoTime").checked})'
+        "JSON.stringify({message: message, lang: explicitLanguage})",
+        'JSON.stringify({message: message, lang: explicitLanguage, demo_time: document.getElementById("demoTime").checked})'
     ).replace(
         'document.getElementById("chatForm").onsubmit',
-        'document.getElementById("demoTime").onchange = () => { messages.replaceChildren(); addMessage("Режим времени изменён. Начните новый диалог."); };\n'
+        'document.getElementById("demoTime").onchange = () => { if(send.disabled){document.getElementById("demoTime").checked=!document.getElementById("demoTime").checked;return;} newDialog(); };\n'
         'document.getElementById("chatForm").onsubmit'
     )
     return HTMLResponse(html, headers=HEADERS)
 
-def answer(sid, text, demo_time):
+def answer(sid, text, demo_time, lang=None):
     with lock:
         now = time.monotonic()
         while recent and recent[0] < now - 60:
@@ -70,6 +70,7 @@ def answer(sid, text, demo_time):
         if sess["mode"] != demo_time:
             sess["state"] = {"results": [], "selected": None, "cart": []}
             sess["mode"] = demo_time
+        if lang: sess["state"]["lang"]=lang
         sess.update(at=now, count=sess["count"] + 1)
         sessions.move_to_end(sid)
         token = simulated.set(demo_time)
@@ -94,11 +95,28 @@ async def chat(request: Request, response: Response):
             raise ValueError
         text = data["message"]
         mode = data.get("demo_time", True)
+        lang=data.get("lang")
+        if lang not in (None,"ru","kk"): raise ValueError
         if not isinstance(text, str) or not 0 < len(text.strip()) <= 4000 or type(mode) is not bool:
             raise ValueError
     except (ValueError, KeyError, UnicodeError):
         raise HTTPException(400)
-    sid, reply = await run_in_threadpool(answer, request.cookies.get("mk_public_demo", ""), text, mode)
+    sid, reply = await run_in_threadpool(answer, request.cookies.get("mk_public_demo", ""), text, mode, lang)
     response.set_cookie("mk_public_demo", sid, httponly=True, secure=True, samesite="strict", max_age=TTL)
     response.headers.update(HEADERS)
     return {"reply": reply}
+
+@app.post("/chat/reset")
+def reset_chat(request: Request, response: Response):
+    with lock:
+        now=time.monotonic()
+        while recent and recent[0]<now-60: recent.popleft()
+        if len(recent)>=180: raise HTTPException(429,"Demo temporarily busy")
+        recent.append(now)
+        sessions.pop(request.cookies.get("mk_public_demo",""),None)
+    response.delete_cookie("mk_public_demo",secure=True,httponly=True,samesite="strict")
+    response.headers.update(HEADERS)
+    return {"reset":True}
+
+from web_voice import make_router
+app.include_router(make_router(public=True))
