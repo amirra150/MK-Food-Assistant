@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MK Food Assistant — оператор</title>
+<style>
+:root{color-scheme:light;--ink:#17362c;--muted:#60736b;--green:#174c37;--border:#dce4dd;--paper:#f5f6f2;--white:#fff;--orange:#a15b19}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--paper);color:var(--ink)}
+header{padding:24px max(24px,calc((100vw - 1120px)/2));background:var(--green);color:white;display:flex;align-items:center;justify-content:space-between;gap:12px}header strong{font-size:20px}
+header small{color:#d9e8df}main{max-width:1120px;margin:0 auto;padding:24px}h1,h2,h3,p{margin:0}h1{font-size:28px}h2{font-size:20px}h3{font-size:16px}
+.notice{margin:16px 0;padding:13px 16px;border:1px solid #e5d4b8;background:#fff8eb;color:#78531e;border-radius:9px}
+.card,.ticket{background:white;border:1px solid var(--border);border-radius:12px;padding:17px}
+#login{display:flex;align-items:end;flex-wrap:wrap;gap:10px}label{display:block;font-size:13px;font-weight:600;margin-bottom:5px}input,select,button{font:inherit;border-radius:8px;padding:10px 13px;border:1px solid var(--border)}
+input{min-width:230px;max-width:100%;background:#fff}button{cursor:pointer;background:var(--green);border:1px solid var(--green);color:#fff;font-weight:600}button.secondary{background:white;color:var(--ink);border-color:var(--border)}button:disabled{opacity:.5;cursor:not-allowed}a{color:inherit}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0}.metric{font-size:30px;font-weight:650;letter-spacing:-1px}.muted{color:var(--muted);font-size:13px}.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.section{margin-top:24px}.list{display:grid;gap:10px;margin-top:12px}.ticket p{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:10px}.tag{display:inline-block;font-size:12px;padding:4px 9px;border-radius:20px;background:#eaf3ec;color:#225638}.tag.pending{background:#fff1d9;color:#8b5617}.tag.unknown{background:#fce8e4;color:#a23c2f}#feedback{margin-top:10px;color:var(--muted);min-height:22px}.actions{display:flex;gap:8px}.hidden,[hidden]{display:none!important}
+@media(max-width:640px){header{padding:16px}main{padding:16px}.metrics{gap:8px}.card{padding:12px}.metric{font-size:23px}header strong{font-size:17px}input{width:100%;min-width:0}#login>div{width:100%}}
+</style></head>
+<body>
+<header><div><strong>MK Food Assistant</strong><br><small>Рабочее место оператора</small></div><a href="/web">Чат клиента →</a></header>
+<main>
+<h1>Очередь обращений</h1>
+<p class="muted">Тестовый режим · QUATATHON 2027</p>
+<div class="notice">Демонстрация: реальные заказы не отправляются, оплата не списывается. Не вводите личные данные.</div>
+<form class="card" id="login">
+<div><label for="token">Токен оператора</label><input id="token" type="password" autocomplete="off" placeholder="Токен из настроек сервера" required></div>
+<button type="submit">Открыть очередь</button>
+</form>
+<div id="feedback" role="status" aria-live="polite"></div>
+<div id="workspace" hidden>
+<div class="row"><small class="muted">Токен хранится только до закрытия страницы.</small><div class="actions"><button id="refresh" class="secondary">Обновить</button><button id="logout" class="secondary">Выйти</button></div></div>
+<div class="metrics">
+<div class="card"><div class="muted">Ожидают</div><div class="metric" id="pending">0</div></div>
+<div class="card"><div class="muted">Тестовые заказы</div><div class="metric" id="orders">0</div></div>
+<div class="card"><div class="muted">Обработаны</div><div class="metric" id="resolved">0</div></div>
+</div>
+<section class="section"><div class="row"><h2>Обращения и заказы</h2><select aria-label="Фильтр обращений" id="filter"><option value="all">Все</option><option value="pending">Ожидают</option><option value="resolved">Обработаны</option></select></div><div class="list" id="tickets"></div></section>
+<section class="section"><h2>Ответы WhatsApp</h2><p class="muted" id="sendMode">Отправка отключена</p><div class="list" id="drafts"></div></section>
+</div>
+</main>
+<script>
+"use strict";
+let token="",currentTickets=[],busy=false;
+const $=id=>document.getElementById(id);
+const kinds={order:"Тестовый заказ",allergy:"Уточнение аллергенов",support:"Запрос оператора"};
+const statuses={pending:"Ожидает",resolved:"Обработано",draft:"Черновик",sending:"В процессе",accepted_by_meta:"Принято Meta",unknown:"Статус неизвестен"};
+const elem=(tag,cls,value)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(value!==undefined)node.textContent=value;return node;};
+async function api(path,method="GET"){
+ const r=await fetch(path,{method,headers:{Authorization:"Bearer "+token},cache:"no-store"});
+ if(!r.ok)throw Error(r.status===401?"Неверный токен":r.status===503?"Функция отключена на сервере":r.status===409?"Уже обработано или истёк срок черновика":"Не удалось выполнить запрос");
+ return r.json();
+}
+function statusTag(status){return elem("span","tag "+status,statuses[status]||status)}
+function displayDate(value){const d=new Date(value);return Number.isNaN(+d)?"":d.toLocaleString("ru-KZ",{timeZone:"Asia/Aqtobe"});}
+function ticketDetails(t){
+ const p=t.payload||{};
+ if(t.kind!=="order")return t.kind==="allergy"?"Клиенту нужно подтверждение состава блюд от кухни.":"Клиент попросил связаться с оператором.";
+ const items=Array.isArray(p.items)?p.items:[];
+ const total=items.reduce((s,i)=>s+Number(i.price_kzt)*Number(i.qty),0);
+ const lines=items.map(i=>i.name+" × "+i.qty+" — "+(i.price_kzt*i.qty).toLocaleString("ru-KZ")+" ₸ ("+i.restaurant+")");
+ lines.push("Сумма блюд: "+total.toLocaleString("ru-KZ")+" ₸", "Получение: "+(p.mode==="delivery"?"доставка":"самовывоз"), "Время: "+displayDate(p.time), "Оплата: "+(p.payment||"—")+" (без списания)");
+ return lines.join("\n");
+}
+function renderTickets(){
+ const container=$("tickets");container.replaceChildren();
+ const values=currentTickets.filter(t=>$("filter").value==="all"||t.status===$("filter").value);
+ if(!values.length)container.append(elem("p","muted","Нет обращений для этого фильтра."));
+ for(const t of values){
+  const card=elem("article","ticket");const top=elem("div","row");const title=elem("div");title.append(elem("h3",null,kinds[t.kind]||t.kind),elem("small","muted",t.id+" · "+displayDate(t.created_at)));top.append(title,statusTag(t.status));card.append(top,elem("p",null,ticketDetails(t)));
+  if(t.status==="pending"){const b=elem("button","secondary","Отметить обработанным");b.style.marginTop="12px";b.onclick=()=>action("/operator/queue/"+encodeURIComponent(t.id)+"/resolve",b);card.append(b)}
+  container.append(card);
+ }
+}
+function renderDrafts(data){
+ const container=$("drafts");container.replaceChildren();
+ $("sendMode").textContent=data.send_enabled?"Разрешён тестовый номер. Каждый ответ требует ручного подтверждения.":"Отправка выключена. Черновики доступны только для просмотра.";
+ if(!data.drafts.length)container.append(elem("p","muted","Тестовые сообщения пока не поступали."));
+ for(const d of data.drafts){
+  const card=elem("article","ticket"),top=elem("div","row");top.append(elem("small","muted",displayDate(d.created_at)),statusTag(d.status));card.append(top,elem("p",null,d.reply));
+  if(data.send_enabled&&d.status==="draft"){const b=elem("button","secondary","Отправить тестовый ответ");b.style.marginTop="12px";b.onclick=()=>{if(confirm("Отправить этот DEMO-ответ только на настроенный тестовый номер WhatsApp?"))action("/operator/whatsapp/outbox/"+encodeURIComponent(d.id)+"/send",b)};card.append(b)}
+  container.append(card);
+ }
+}
+async function load(){
+ const [q,d]=await Promise.all([api("/operator/queue"),api("/operator/whatsapp/outbox")]);
+ currentTickets=q.tickets;$("pending").textContent=q.tickets.filter(t=>t.status==="pending").length;$("orders").textContent=q.tickets.filter(t=>t.kind==="order").length;$("resolved").textContent=q.tickets.filter(t=>t.status==="resolved").length;renderTickets();renderDrafts(d);
+}
+async function action(path,button){if(busy)return;busy=true;button.disabled=true;try{const result=await api(path,"POST");$("feedback").textContent=result.status==="unknown"?"Статус отправки неизвестен; повтор заблокирован.":"Обновлено.";await load()}catch(e){$("feedback").textContent=e.message;button.disabled=false}finally{busy=false}}
+$("login").onsubmit=async e=>{e.preventDefault();token=$("token").value;$("token").value="";try{await load();$("login").hidden=true;$("workspace").hidden=false;$("feedback").textContent="Доступ открыт."}catch(e){token="";$("feedback").textContent=e.message}};
+$("refresh").onclick=()=>load().catch(e=>$("feedback").textContent=e.message);
+$("filter").onchange=renderTickets;
+$("logout").onclick=()=>{token="";currentTickets=[];$("tickets").replaceChildren();$("drafts").replaceChildren();$("workspace").hidden=true;$("login").hidden=false;$("feedback").textContent="Вы вышли."};
+</script>
+</body></html>
